@@ -33,7 +33,14 @@ internal sealed class NinaPointing : IDisposable
     private static readonly TimeSpan MountPeriod = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan NamePeriod = TimeSpan.FromSeconds(60);
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    // Idle connections are dropped well inside the poll period, so each poll opens its own.
+    // N.I.N.A. closes a connection it has not heard from, and reusing one it had already closed
+    // failed on a task inside HttpClient that nothing awaits - harmless, but logged every time.
+    private readonly HttpClient _http = new(new SocketsHttpHandler
+    {
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(2)
+    })
+    { Timeout = TimeSpan.FromSeconds(3) };
     private readonly Func<string> _baseUrl;
     private readonly object _gate = new();
     private CancellationTokenSource? _cts;
@@ -126,7 +133,9 @@ internal sealed class NinaPointing : IDisposable
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            // IOException too: a connection reset while the reply is still being read arrives as
+            // one, and uncaught it ended this loop for good - no marker until the next restart.
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.IO.IOException)
             {
                 _latest = null;
                 SetProblem("Can't reach N.I.N.A.'s Advanced API - is N.I.N.A. running with the plugin enabled?");
@@ -136,7 +145,15 @@ internal sealed class NinaPointing : IDisposable
                 _latest = null;
                 SetProblem("N.I.N.A. answered, but not in a form PierCam understands.");
             }
-            Changed?.Invoke();
+            catch (Exception ex)
+            {
+                // Whatever else: the poll is lost, the loop is not.
+                _latest = null;
+                SetProblem("Reading N.I.N.A.'s position failed - see the log.");
+                App.Log(ex, "N.I.N.A. poll");
+            }
+            try { Changed?.Invoke(); }
+            catch (Exception ex) { App.Log(ex, "N.I.N.A. listener"); }
             try { await Task.Delay(MountPeriod, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
         }
     }
@@ -160,7 +177,7 @@ internal sealed class NinaPointing : IDisposable
             if (label.Length > 32) label = label[..32];
             if (when != _nameImageTime) { _nameImageTime = when; _name = label; _nameAnchor = (ra, dec); }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.IO.IOException or JsonException or KeyNotFoundException or InvalidOperationException)
         {
             // The name is a nicety; the reticle does not depend on it.
         }

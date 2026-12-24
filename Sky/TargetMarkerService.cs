@@ -732,15 +732,22 @@ internal sealed class TargetMarkerService : IDisposable
 
     private void WriteLog()
     {
-        foreach (var (path, line) in _log.GetConsumingEnumerable())
+        // This is a thread of its own, so nothing may leave it: an exception that does ends the
+        // process. A line that cannot be written is simply a frame without an exact time.
+        try
         {
-            try
+            foreach (var (path, line) in _log.GetConsumingEnumerable())
             {
-                var fresh = !File.Exists(path);
-                File.AppendAllText(path, (fresh ? LogHeader + Environment.NewLine : "") + line + Environment.NewLine, Encoding.UTF8);
+                try
+                {
+                    var fresh = !File.Exists(path);
+                    File.AppendAllText(path, (fresh ? LogHeader + Environment.NewLine : "") + line + Environment.NewLine, Encoding.UTF8);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                catch (Exception ex) { App.Log(ex, "Marker log"); }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException) { }
     }
 
     private static Dictionary<int, DateTime>? ReadExactTimes(string folder)

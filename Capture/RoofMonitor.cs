@@ -119,7 +119,13 @@ internal sealed class RoofMonitor : IDisposable
             }
 
             var period = TimeSpan.FromSeconds(Math.Clamp(s.RoofPollSeconds, 5, 600));
-            _timer = new Timer(_ => Poll(), null, TimeSpan.Zero, period);
+            // A timer callback runs on a pool thread, where anything that escapes ends the whole
+            // process - and this one reads files and network replies written by other programs.
+            _timer = new Timer(_ =>
+            {
+                try { Poll(); }
+                catch (Exception ex) { App.Log(ex, "Roof poll"); }
+            }, null, TimeSpan.Zero, period);
         }
     }
 
